@@ -1,5 +1,7 @@
 # WindreX — Wind Resource eXchange
 
+[![Tests](https://github.com/msotocalvo/windrex/actions/workflows/tests.yml/badge.svg)](https://github.com/msotocalvo/windrex/actions/workflows/tests.yml)
+
 A Python library for wind resource assessment, wake modeling, turbine database
 management, MCDA-based site suitability analysis, and capacity factor computation.
 
