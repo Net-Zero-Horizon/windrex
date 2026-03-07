@@ -2,6 +2,7 @@
 
 [![Tests](https://github.com/msotocalvo/windrex/actions/workflows/tests.yml/badge.svg)](https://github.com/msotocalvo/windrex/actions/workflows/tests.yml)
 [![DOI](https://zenodo.org/badge/1175040723.svg)](https://doi.org/10.5281/zenodo.18898424)
+[![Downloads](https://img.shields.io/pypi/dm/windrex)](https://pypi.org/project/windrex/)
 
 A Python library for wind resource assessment, wake modeling, turbine database
 management, MCDA-based site suitability analysis, and capacity factor computation.
