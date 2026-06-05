@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "windrex"
-version = "0.1.0"
+version = "0.1.1"
 description = "WindreX - Wind Resource eXchange: wind resource assessment, wake modeling, and site analysis"
 readme = "README.md"
 license = {text = "MIT"}
@@ -65,8 +65,8 @@ all = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/windrex-dev/windrex"
-Repository = "https://github.com/windrex-dev/windrex"
+Homepage = "https://github.com/Net-Zero-Horizon/windrex"
+Repository = "https://github.com/Net-Zero-Horizon/windrex"
 
 [tool.setuptools.packages.find]
 where = ["src"]
