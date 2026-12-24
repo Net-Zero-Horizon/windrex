@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "windrex"
-version = "0.2.0"
+version = "0.3.0"
 description = "WindreX - Wind Resource eXchange: wind resource assessment, wake modeling, and site analysis"
 readme = "README.md"
 license = {text = "MIT"}

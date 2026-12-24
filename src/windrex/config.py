@@ -19,12 +19,13 @@ DEFAULT_LULC_SCORES: dict[int, float] = {
     100: 0.1,  # Moss and lichen
 }
 
-# Offshore overrides
+# Offshore: water only
 OFFSHORE_LULC_OVERRIDES: dict[int, float] = {
-    80: 1.0,   # Water → suitable for offshore
-    10: 0.0,
-    50: 0.0,
+    **dict.fromkeys(DEFAULT_LULC_SCORES, 0.0), 80: 1.0,
 }
+
+# MW of wind farm per km² of suitable land or water: the values of PyPSA-Eur
+CAPACITY_DENSITY: dict[str, float] = {"onshore": 3.0, "offshore": 2.0}
 
 
 @dataclass
@@ -131,13 +132,16 @@ class WindConfig:
     mcda : MCDAConfig
         MCDA configuration.
     installation : str
-        'onshore' or 'offshore' (water is suitable, trees and towns are not).
+        'onshore' or 'offshore' (only water is suitable).
     min_capacity_factor : float
         A cell below it is not feasible.
     zone_buffer_km : float
         Buffer around the sites of a development zone.
     parallel_workers : int
         Downloads at the same time; 0: one per processor.
+    capacity_density : float or None
+        MW per km² of suitable land (offshore: of water) that can be installed.
+        None: the value of the installation in :data:`CAPACITY_DENSITY`.
     """
 
     bounds: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
@@ -151,6 +155,13 @@ class WindConfig:
     min_capacity_factor: float = 0.25
     zone_buffer_km: float = 5.0
     parallel_workers: int = 0
+    capacity_density: float | None = None
+
+    @property
+    def effective_capacity_density(self) -> float:
+        if self.capacity_density is None:
+            return CAPACITY_DENSITY[self.installation]
+        return self.capacity_density
 
     @property
     def effective_workers(self) -> int:
