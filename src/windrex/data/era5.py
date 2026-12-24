@@ -1,146 +1,123 @@
-"""ERA5 wind data via atlite.
+"""ERA5 from the Copernicus Climate Data Store (CDS), through atlite.
 
-Downloads ERA5 reanalysis data using the atlite library and computes
-wind capacity factors using atlite's built-in turbine models.
+Requires ``pip install windrex[era5]`` and a CDS account (``~/.cdsapirc``).
 
-Requires: atlite, xarray, dask (install with ``pip install windrex[era5]``)
+A request to the CDS waits in a queue, and what it costs there is the number of
+hourly fields, not the area. :func:`download_era5` therefore makes one request
+for the box that holds all the places of a study, and keeps the file; the
+places are then read from it.
 """
 
 from __future__ import annotations
 
 import logging
-import tempfile
+import os
+import threading
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 
+from windrex.core.shear import speed_at_height
+
 logger = logging.getLogger(__name__)
 
-_HOURS_PER_YEAR = 8760
-_FEB29_START = 24 * (31 + 28)
-_FEB29_END = _FEB29_START + 24
+_STEP = 0.25  # ERA5's grid, degrees
+_FEATURES = ("wind",)
+_LOCK = threading.Lock()
 
 
-def compute_era5_wind_cf(
-    lat: float,
-    lon: float,
-    year: int,
-    turbine_key: Optional[str] = None,
-    hub_height: int = 80,
-) -> np.ndarray:
-    """Download ERA5 via atlite and compute hourly wind capacity factors.
+def era5_directory() -> Path:
+    """Where the downloads are kept: ``$WINDREX_ERA5_DIR`` or
+    ``~/.cache/windrex/era5``."""
+    return Path(os.environ.get("WINDREX_ERA5_DIR")
+                or Path.home() / ".cache" / "windrex" / "era5")
 
-    Parameters
-    ----------
-    lat, lon : float
-        Geographic coordinates.
-    year : int
-        Calendar year.
-    turbine_key : str or None
-        Atlite turbine key (e.g. 'Vestas_V112_3MW').
-    hub_height : int
-        Hub height in meters.
 
-    Returns
-    -------
-    np.ndarray
-        Hourly capacity factors, shape (8760,).
+def era5_cell(lat: float, lon: float) -> tuple[float, float]:
+    """``(lat, lon)`` of the ERA5 grid point nearest to a place."""
+    lon = (round(lon / _STEP) * _STEP + 180.0) % 360.0 - 180.0
+    return min(round(lat / _STEP) * _STEP, 90.0 - _STEP), lon
+
+
+def _two_cells(low: float, high: float, last: float) -> tuple[float, float]:
+    """The range with at least two grid points: atlite takes the step of a grid
+    from its first two."""
+    if low < high:
+        return low, high
+    return (low, high + _STEP) if high < last else (low - _STEP, high)
+
+
+def _find(box: Sequence[float], year: int, directory: Path) -> Path | None:
+    """A kept file of *year* that covers ``(south, west, north, east)``."""
+    for path in sorted(directory.glob(f"{year}_*.nc")):
+        try:
+            s, w, n, e = (float(v) for v in path.stem.split("_")[1:])
+        except ValueError:
+            continue
+        if s <= box[0] and w <= box[1] and n >= box[2] and e >= box[3]:
+            return path
+    return None
+
+
+def download_era5(
+    points: Iterable[tuple[float, float]], year: int,
+    directory: Path | str | None = None,
+) -> Path:
+    """The file with the ERA5 wind of *year* for all the
+    ``(lat, lon)`` *points*: a kept one that covers them, or one new request
+    for the box that holds them. A download that was cut goes on where it was.
     """
     try:
         import atlite
-    except ImportError:
-        logger.error("atlite is not installed. Install with: pip install windrex[era5]")
-        return np.zeros(_HOURS_PER_YEAR)
+    except ImportError as exc:
+        raise ImportError("ERA5 from Copernicus needs atlite: "
+                          "pip install windrex[era5]") from exc
 
-    tmpdir = Path(tempfile.mkdtemp(prefix="windrex_era5_"))
-    cutout_path = tmpdir / "cutout.nc"
-
-    delta = 0.05
-    cutout = atlite.Cutout(
-        path=cutout_path,
-        module="era5",
-        x=slice(lon - delta, lon + delta),
-        y=slice(lat - delta, lat + delta),
-        time=str(year),
-    )
-    cutout.prepare()
-
-    turbine = turbine_key or "Vestas_V112_3MW"
-    cf_ts = cutout.wind(turbine=turbine, capacity_factor_timeseries=True)
-
-    cf_values = cf_ts.values
-    if cf_values.ndim == 3:
-        cf_hourly = cf_values[:, 0, 0]
-    elif cf_values.ndim == 2:
-        cf_hourly = cf_values[:, 0]
-    else:
-        cf_hourly = cf_values
-
-    cf_hourly = np.clip(cf_hourly, 0.0, 1.0)
-    return _normalize_to_8760(cf_hourly)
+    cells = [era5_cell(lat, lon) for lat, lon in points]
+    if not cells:
+        raise ValueError("no places to download ERA5 for")
+    lats, lons = zip(*cells)
+    box = (min(lats), min(lons), max(lats), max(lons))
+    directory = Path(directory) if directory is not None else era5_directory()
+    with _LOCK:
+        path = _find(box, year, directory)
+        if path is None:
+            south, north = _two_cells(box[0], box[2], 90.0 - _STEP)
+            west, east = _two_cells(box[1], box[3], 180.0 - _STEP)
+            box = (south, west, north, east)
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / (f"{year}_" + "_".join(f"{v:.2f}" for v in box) + ".nc")
+            logger.info("ERA5 %d from Copernicus, %d x %d cells: the request may wait "
+                        "in its queue", year, round((north - south) / _STEP) + 1,
+                        round((east - west) / _STEP) + 1)
+        half = _STEP / 2
+        cutout = atlite.Cutout(
+            path=path, module="era5", time=str(year),
+            x=slice(box[1] - half, box[3] + half), y=slice(box[0] - half, box[2] + half))
+        cutout.prepare(features=list(_FEATURES))
+        cutout.data.close()
+    return path
 
 
-def compute_era5_regional_cf(
-    bounds: tuple[float, float, float, float],
-    year: int,
-    turbine_key: str = "Vestas_V112_3MW",
-    hub_height: int = 80,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute mean capacity factors over a region using ERA5 + atlite.
+def fetch_era5_wind(
+    lat: float, lon: float, year: int, hub_height: float = 80,
+    return_direction: bool = False, directory: Path | str | None = None,
+):
+    """Hourly wind speed at hub height (m/s, UTC) of the ERA5 cell nearest to a
+    place, or with *return_direction* the tuple ``(speed, direction,
+    timestamps)``, the direction at 100 m."""
+    path = download_era5([(lat, lon)], year, directory)
+    import xarray as xr
 
-    Parameters
-    ----------
-    bounds : tuple
-        (south, west, north, east) in degrees.
-    year : int
-        Calendar year.
-    turbine_key : str
-        Atlite turbine key.
-    hub_height : int
-        Hub height in meters.
-
-    Returns
-    -------
-    tuple[np.ndarray, np.ndarray, np.ndarray]
-        (mean_cf_2d, lats, lons).
-    """
-    import atlite
-
-    south, west, north, east = bounds
-    tmpdir = Path(tempfile.mkdtemp(prefix="windrex_era5_reg_"))
-    cutout_path = tmpdir / "wind_cutout.nc"
-
-    cutout = atlite.Cutout(
-        path=cutout_path,
-        module="era5",
-        x=slice(west, east),
-        y=slice(south, north),
-        time=str(year),
-    )
-    cutout.prepare()
-
-    turbine_config = atlite.resource.get_windturbineconfig(turbine_key)
-    if hub_height:
-        turbine_config["hub_height"] = float(hub_height)
-
-    cf_ts = cutout.wind(turbine=turbine_config, capacity_factor_timeseries=True)
-    mean_cf = cf_ts.mean(dim="time").values
-    lats = cf_ts.coords["y"].values
-    lons = cf_ts.coords["x"].values
-
-    return mean_cf, lats, lons
-
-
-def _normalize_to_8760(cf: np.ndarray) -> np.ndarray:
-    """Ensure output has exactly 8760 hours."""
-    n = len(cf)
-    if n == _HOURS_PER_YEAR:
-        return cf
-    if n == 8784:
-        return np.concatenate([cf[:_FEB29_START], cf[_FEB29_END:]])
-    if n > _HOURS_PER_YEAR:
-        return cf[:_HOURS_PER_YEAR]
-    padded = np.zeros(_HOURS_PER_YEAR)
-    padded[:n] = cf
-    return padded
+    y, x = era5_cell(lat, lon)
+    with _LOCK, xr.open_dataset(path) as data:
+        cell = data.sel(y=y, x=x, method="nearest")
+        ws100 = cell["wnd100m"].values.astype(float)
+        # (undefined in a dead calm, where the speed is zero at any height)
+        shear = np.nan_to_num(cell["wnd_shear_exp"].values.astype(float))
+        # atlite gives the direction the wind blows to, in radians
+        direction = (np.degrees(cell["wnd_azimuth"].values.astype(float)) + 180.0) % 360.0
+        stamps = cell.indexes["time"].strftime("%Y-%m-%dT%H:%M").tolist()
+    speed = speed_at_height(ws100, shear, 100.0, hub_height)
+    return (speed, direction, stamps) if return_direction else speed

@@ -6,10 +6,9 @@ Orchestrates the full wind assessment pipeline:
 3. LULC suitability
 4. Distance to transmission grid
 5. MCDA scoring
-6. Development zone generation
 
-Replaces the QThread-based WindAnalyzer from reflexpy with a
-plain-class implementation using callbacks for async support.
+:func:`windrex.regional.zones.generate_development_zones` makes development
+zones of its results.
 """
 
 from __future__ import annotations
@@ -17,25 +16,14 @@ from __future__ import annotations
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 import numpy as np
 
-from windrex.analysis.grid import build_grid, compute_distance_to_grid, wind_cf_from_speed
-from windrex.analysis.mcda import compute_mcda_scores
 from windrex.config import WindConfig
 from windrex.results import HourlyWindData, WindAnalysisSummary
 
 logger = logging.getLogger(__name__)
-
-# Default MCDA criteria
-DEFAULT_CRITERIA = {
-    "capacity_factor": {"enabled": True, "weight": 0.40, "direction": "maximize"},
-    "slope": {"enabled": True, "weight": 0.15, "direction": "minimize"},
-    "elevation": {"enabled": True, "weight": 0.10, "direction": "minimize"},
-    "lulc_score": {"enabled": True, "weight": 0.20, "direction": "maximize"},
-    "dist_grid_km": {"enabled": True, "weight": 0.15, "direction": "minimize"},
-}
 
 
 class WindAnalyzer:
@@ -45,22 +33,24 @@ class WindAnalyzer:
     ----------
     config : WindConfig
         Wind analysis configuration.
-    criteria : dict or None
-        MCDA criteria. Uses defaults if None.
     transmission_lines : list or None
         Transmission line data for distance computation.
+    polygon : shapely geometry or None
+        Only the cells inside it are evaluated (needs shapely). None: the
+        whole bounding box.
     """
 
     def __init__(
         self,
         config: WindConfig,
-        criteria: dict | None = None,
         transmission_lines: list | None = None,
+        polygon: Any = None,
     ):
         self.config = config
-        self.criteria = criteria or dict(DEFAULT_CRITERIA)
         self.transmission_lines = transmission_lines or []
+        self.polygon = polygon
         self._cancelled = False
+        self._hourly_data: dict = {}
 
     def cancel(self):
         """Request cancellation of a running analysis."""
@@ -68,7 +58,7 @@ class WindAnalyzer:
 
     def run(
         self,
-        on_progress: Optional[Callable[[int, str], None]] = None,
+        on_progress: Callable[[int, str], None] | None = None,
     ) -> WindAnalysisSummary:
         """Run analysis synchronously.
 
@@ -87,9 +77,9 @@ class WindAnalyzer:
 
     def run_async(
         self,
-        on_progress: Optional[Callable[[int, str], None]] = None,
-        on_finished: Optional[Callable[[WindAnalysisSummary], None]] = None,
-        on_error: Optional[Callable[[str], None]] = None,
+        on_progress: Callable[[int, str], None] | None = None,
+        on_finished: Callable[[WindAnalysisSummary], None] | None = None,
+        on_error: Callable[[str], None] | None = None,
     ) -> threading.Thread:
         """Run analysis in a background thread.
 
@@ -125,176 +115,157 @@ class WindAnalyzer:
 
     def _analyze(
         self,
-        on_progress: Optional[Callable[[int, str], None]] = None,
+        on_progress: Callable[[int, str], None] | None = None,
     ) -> WindAnalysisSummary:
         """Main analysis pipeline."""
-        cfg = self.config
-        bounds = cfg.bounds
+        from windrex.analysis.grid import compute_distance_to_grid
+        from windrex.analysis.mcda import compute_mcda_scores
+        from windrex.data.lulc import fetch_lulc
+        from windrex.data.terrain import fetch_terrain
+
+        cfg, mcda = self.config, self.config.mcda
 
         def _emit(pct: int, msg: str):
             if on_progress:
                 on_progress(pct, msg)
 
-        _emit(2, "Building evaluation grid...")
-
-        # Phase 1: Compute capacity factors
-        lats, lons = build_grid(bounds, cfg.grid_resolution)
-        grid_points, hourly_data = self._compute_cf_grid(
-            lats, lons, cfg, _emit,
-        )
-
-        if not grid_points or self._cancelled:
-            return self._empty_summary()
-
-        _emit(30, f"Computed CF for {len(grid_points)} grid points")
-
-        # Phase 2: Terrain
-        _emit(32, "Fetching terrain data...")
-        try:
-            from windrex.data.terrain import fetch_terrain
-            elevations, slopes = fetch_terrain(grid_points, bounds, cfg.grid_resolution)
-        except Exception:
-            elevations = [0.0] * len(grid_points)
-            slopes = [0.0] * len(grid_points)
-
-        for i, pt in enumerate(grid_points):
-            pt["elevation"] = elevations[i]
-            pt["slope"] = slopes[i]
-
+        # Phase 1: capacity factors
+        _emit(2, "Computing wind capacity factors...")
+        points = self._compute_capacity_factors(_emit)
         if self._cancelled:
-            return self._empty_summary()
+            return WindAnalysisSummary()
+        if not points:
+            _emit(100, "No valid grid points in domain")
+            return WindAnalysisSummary()
+        _emit(30, f"Computed CF for {len(points)} grid points")
+
+        # Phase 2: terrain
+        _emit(32, "Fetching terrain data...")
+        elevations, slopes = fetch_terrain(points, cfg.bounds, cfg.grid_resolution)
+        for pt, elevation, slope in zip(points, elevations, slopes):
+            pt["elevation"], pt["slope"] = elevation, slope
+        if self._cancelled:
+            return WindAnalysisSummary()
         _emit(50, "Terrain processed")
 
         # Phase 3: LULC
         _emit(52, "Fetching LULC data...")
-        try:
-            from windrex.data.lulc import fetch_lulc
-            lulc_scores = fetch_lulc(grid_points, bounds)
-        except Exception:
-            lulc_scores = [0.5] * len(grid_points)
-
-        for i, pt in enumerate(grid_points):
-            pt["lulc_score"] = lulc_scores[i]
-
+        for pt, score in zip(points, fetch_lulc(
+                points, cfg.bounds, scores=mcda.lulc_scores,
+                installation=cfg.installation, max_workers=cfg.effective_workers)):
+            pt["lulc_score"] = score
         if self._cancelled:
-            return self._empty_summary()
+            return WindAnalysisSummary()
         _emit(65, "LULC processed")
 
-        # Phase 4: Distance to grid
+        # Phase 4: distance to grid
         _emit(67, "Computing distance to transmission grid...")
-        distances = compute_distance_to_grid(grid_points, self.transmission_lines, bounds)
-        for i, pt in enumerate(grid_points):
-            pt["dist_grid_km"] = distances[i]
-
-        if self._cancelled:
-            return self._empty_summary()
+        for pt, km in zip(points, compute_distance_to_grid(
+                points, self.transmission_lines, cfg.bounds)):
+            pt["dist_grid_km"] = km
         _emit(70, "Grid distance computed")
 
         # Phase 5: MCDA
-        _emit(72, "Running MCDA scoring...")
-        scores, computed_weights = compute_mcda_scores(
-            grid_points, self.criteria, method=cfg.data_source,
-        )
-        for i, pt in enumerate(grid_points):
-            pt["mcda_score"] = float(scores[i])
-
+        _emit(72, f"Running MCDA ({mcda.method} weighting)...")
+        criteria = {name: {"enabled": c.enabled, "weight": c.weight,
+                           "direction": c.direction}
+                    for name, c in mcda.criteria.items()}
+        scores, weights = compute_mcda_scores(points, criteria, method=mcda.method)
+        for pt, score in zip(points, scores):
+            pt["mcda_score"] = float(score)
         _emit(90, "MCDA complete")
 
-        # Summary
-        cfs = np.array([pt["capacity_factor"] for pt in grid_points])
-        mcda_scores = np.array([pt["mcda_score"] for pt in grid_points])
-
-        best_idx = int(np.argmax(cfs)) if len(cfs) > 0 else 0
-        best_loc = (grid_points[best_idx]["lat"], grid_points[best_idx]["lon"]) if grid_points else (0.0, 0.0)
-
-        _emit(100, f"Analysis complete: {len(grid_points)} grid points")
-
+        cfs = np.array([pt["capacity_factor"] for pt in points])
+        feasible = cfs >= cfg.min_capacity_factor
+        ranked = scores[feasible] if feasible.any() else scores
+        _emit(100, f"Analysis complete: {int(feasible.sum())} feasible cells "
+                   f"(CF >= {cfg.min_capacity_factor:.0%})")
         return WindAnalysisSummary(
-            grid_data=[],  # Kept lightweight
-            mean_speed=0.0,
-            mean_cf=float(np.nanmean(cfs)) if len(cfs) > 0 else 0.0,
-            best_cf=float(np.nanmax(cfs)) if len(cfs) > 0 else 0.0,
-            best_location=best_loc,
-            suitability_scores=mcda_scores,
-            zones=[],
+            total_cells=len(points),
+            feasible_cells=int(feasible.sum()),
+            cf_min=float(cfs.min()),
+            cf_max=float(cfs.max()),
+            cf_avg=float(cfs.mean()),
+            mcda_score_min=float(ranked.min()),
+            mcda_score_max=float(ranked.max()),
+            total_capacity_mw=float(feasible.sum() * cfg.turbine.rated_power_mw),
+            computed_weights=weights,
+            results_gdf=self._results_table(points),
+            hourly_data=self._hourly_data or None,
         )
 
-    def _compute_cf_grid(
-        self,
-        lats: np.ndarray,
-        lons: np.ndarray,
-        cfg: WindConfig,
-        emit: Callable,
-    ) -> tuple[list[dict], dict]:
-        """Compute capacity factors for the grid using Open-Meteo or NASA POWER."""
-        from windrex.data.open_meteo import fetch_open_meteo_wind
-        from windrex.data.nasa_power import fetch_nasa_power_wind
+    def _cells(self) -> list[tuple[float, float]]:
+        """``(lat, lon)`` of the cells to evaluate: those of the bounding box,
+        inside the polygon if there is one."""
+        from windrex.analysis.grid import build_grid
 
-        tasks = [(float(lat), float(lon)) for lat in lats for lon in lons]
-        total_pts = len(tasks)
-        if total_pts == 0:
-            return [], {}
+        lats, lons = build_grid(self.config.bounds, self.config.grid_resolution)
+        cells = [(float(lat), float(lon)) for lat in lats for lon in lons]
+        if self.polygon is None:
+            return cells
+        from shapely import contains_xy
+        return [c for c in cells if contains_xy(self.polygon, c[1], c[0])]
 
-        grid_points = []
-        hourly_data = {}
+    def _compute_capacity_factors(self, emit: Callable) -> list[dict]:
+        """One dict per cell with weather data: ``lat``, ``lon`` and its mean
+        ``capacity_factor``."""
+        from windrex.core.capacity_factor import (
+            _resolve_power_curve,
+            _wind_speed_to_hourly_cf,
+        )
+        from windrex.data.sources import check_source, fetch_wind
 
-        use_nasa = cfg.data_source == "nasa_power"
+        cfg = self.config
+        source = check_source(cfg.data_source)
+        turbine = cfg.turbine
+        curve = _resolve_power_curve(turbine.wind_speeds, turbine.power_curve,
+                                     turbine.rated_power_mw, turbine.key)
+        cells = self._cells()
+        if not cells:
+            return []
 
-        def _fetch_one(coords):
-            lat, lon = coords
-            if use_nasa:
-                result = fetch_nasa_power_wind(lat, lon, cfg.year, int(cfg.hub_height_m), True)
-            else:
-                result = fetch_open_meteo_wind(lat, lon, cfg.year, int(cfg.hub_height_m), True)
+        emit(5, f"Fetching wind data ({source})...")
+        if source == "era5_atlite":
+            from windrex.data.era5 import download_era5
+            download_era5(cells, cfg.year)
 
-            if isinstance(result, tuple):
-                ws, wd, ts = result
-            else:
-                ws, wd, ts = result, None, None
+        def _one(cell):
+            weather = fetch_wind(*cell, cfg.year, cfg.hub_height_m, source,
+                                 return_direction=True)
+            if weather is None:
+                return cell, None, None
+            cf = _wind_speed_to_hourly_cf(weather[0], *curve)
+            return cell, float(np.nanmean(cf)), weather
 
-            cf = None
-            if ws is not None and len(ws) > 0:
-                cf = wind_cf_from_speed(
-                    ws,
-                    cfg.turbine.wind_speeds,
-                    cfg.turbine.power_curve,
-                    cfg.turbine.rated_power_mw,
-                )
-            return lat, lon, cf, ws, wd, ts
-
-        import os
-        workers = min(os.cpu_count() or 4, total_pts)
-        done = 0
-
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(_fetch_one, t) for t in tasks]
-            for future in as_completed(futures):
+        found: dict[tuple[float, float], dict] = {}
+        with ThreadPoolExecutor(max_workers=min(cfg.effective_workers, len(cells))) as pool:
+            futures = [pool.submit(_one, c) for c in cells]
+            for done, future in enumerate(as_completed(futures), start=1):
                 if self._cancelled:
                     pool.shutdown(wait=False, cancel_futures=True)
-                    return [], {}
-                try:
-                    lat, lon, cf, ws, wd, ts = future.result()
-                except Exception:
-                    done += 1
-                    continue
-
-                if cf is not None:
-                    grid_points.append({
-                        "lat": lat, "lon": lon, "capacity_factor": cf,
-                    })
-                    if ws is not None:
-                        hourly_data[(lat, lon)] = HourlyWindData(
-                            lat=lat, lon=lon,
-                            wind_speeds=ws,
-                            mean_speed=float(np.nanmean(ws)),
-                        )
-                done += 1
-                if done % max(1, total_pts // 20) == 0:
-                    pct = 5 + int(25 * done / total_pts)
-                    emit(pct, f"Fetching: {done}/{total_pts}")
-
-        return grid_points, hourly_data
+                    return []
+                cell, cf, weather = future.result()
+                if weather is not None:
+                    speed, direction, stamps = weather
+                    found[cell] = {"lat": cell[0], "lon": cell[1],
+                                   "capacity_factor": cf}
+                    self._hourly_data[cell] = HourlyWindData(
+                        timestamps=stamps, wind_speed=speed, wind_direction=direction)
+                if done % max(1, len(cells) // 20) == 0:
+                    emit(5 + int(25 * done / len(cells)),
+                         f"{source}: {done}/{len(cells)} points...")
+        return [found[c] for c in cells if c in found]
 
     @staticmethod
-    def _empty_summary() -> WindAnalysisSummary:
-        return WindAnalysisSummary()
+    def _results_table(points: list[dict]):
+        """The cells as a GeoDataFrame, or None without geopandas."""
+        try:
+            import geopandas as gpd
+        except ImportError:
+            logger.warning("No table of results per cell: it needs geopandas "
+                           "(pip install windrex[regional]).")
+            return None
+        return gpd.GeoDataFrame(
+            points, crs="EPSG:4326",
+            geometry=gpd.points_from_xy([p["lon"] for p in points],
+                                        [p["lat"] for p in points]))

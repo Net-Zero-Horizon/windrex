@@ -18,6 +18,7 @@ def generate_development_zones(
     buffer_km: float,
     grid_resolution_deg: float = 0.25,
     installation_type: str = "onshore",
+    turbine_capacity_mw: float = 3.0,
 ):
     """Cluster feasible wind sites into development zone polygons.
 
@@ -37,6 +38,9 @@ def generate_development_zones(
         Grid resolution in degrees for DBSCAN eps.
     installation_type : str
         'onshore' or 'offshore'.
+    turbine_capacity_mw : float
+        Rated power of the turbine; the capacity of a zone is one turbine per
+        site.
 
     Returns
     -------
@@ -128,7 +132,7 @@ def generate_development_zones(
             "num_sites": n,
             "avg_cf": float(members["capacity_factor"].mean()),
             "avg_mcda": float(members["mcda_score"].mean()),
-            "total_capacity_mw": float(n * 3.0),
+            "total_capacity_mw": float(n * turbine_capacity_mw),
         })
 
     if not zones:

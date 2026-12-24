@@ -10,6 +10,8 @@ import logging
 
 import numpy as np
 
+from windrex.core.shear import hourly_shear, speed_at_height
+
 logger = logging.getLogger(__name__)
 
 
@@ -19,7 +21,7 @@ def fetch_nasa_power_wind(
     year: int,
     hub_height: int = 80,
     return_direction: bool = False,
-) -> "np.ndarray | tuple | None":
+) -> np.ndarray | tuple | None:
     """Fetch hourly wind speed from NASA POWER API.
 
     Parameters
@@ -72,10 +74,8 @@ def fetch_nasa_power_wind(
         if len(ws50) == 0:
             return None
 
-        ws10_safe = np.maximum(ws10[:len(ws50)], 0.01)
-        alpha = np.log(np.maximum(ws50, 0.01) / ws10_safe) / np.log(50.0 / 10.0)
-        alpha = np.clip(alpha, 0.05, 0.50)
-        ws_hub = ws50 * (hub_height / 50.0) ** alpha
+        ws_hub = speed_at_height(
+            ws50, hourly_shear(ws10, ws50, 10.0, 50.0), 50.0, hub_height)
 
         if not return_direction:
             return ws_hub

@@ -3,7 +3,28 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+
+# ESA WorldCover 2021 class codes → default suitability scores
+DEFAULT_LULC_SCORES: dict[int, float] = {
+    10: 0.1,   # Tree cover
+    20: 0.5,   # Shrubland
+    30: 0.9,   # Grassland
+    40: 0.7,   # Cropland
+    50: 0.0,   # Built-up
+    60: 0.8,   # Bare / sparse vegetation
+    70: 0.0,   # Snow and ice
+    80: 0.0,   # Permanent water bodies
+    90: 0.2,   # Herbaceous wetland
+    95: 0.0,   # Mangroves
+    100: 0.1,  # Moss and lichen
+}
+
+# Offshore overrides
+OFFSHORE_LULC_OVERRIDES: dict[int, float] = {
+    80: 1.0,   # Water → suitable for offshore
+    10: 0.0,
+    50: 0.0,
+}
 
 
 @dataclass
@@ -49,20 +70,17 @@ class CriterionConfig:
 
     Parameters
     ----------
-    name : str
-        Criterion name (e.g. 'mean_speed', 'slope', 'elevation').
-    weight : float
-        Manual weight (0-1). Ignored if using entropy/PCA weights.
-    is_benefit : bool
-        True if higher is better; False if lower is better.
     enabled : bool
-        Whether this criterion is active.
+        Whether the criterion counts.
+    weight : float
+        Weight with the manual method (entropy and PCA compute their own).
+    direction : str
+        'maximize' or 'minimize'.
     """
 
-    name: str = ""
-    weight: float = 1.0
-    is_benefit: bool = True
     enabled: bool = True
+    weight: float = 0.2
+    direction: str = "maximize"
 
 
 @dataclass
@@ -72,19 +90,24 @@ class MCDAConfig:
     Parameters
     ----------
     method : str
-        Weighting method: 'entropy', 'pca', 'manual'.
-    criteria : list[CriterionConfig]
-        List of criterion configurations.
-    n_zones : int
-        Number of development zones to generate.
-    min_zone_area_km2 : float
-        Minimum zone area in km².
+        Weighting method: 'manual', 'entropy', 'pca'.
+    criteria : dict[str, CriterionConfig]
+        The criteria by name: 'capacity_factor', 'slope', 'elevation',
+        'lulc_score', 'dist_grid_km'.
+    lulc_scores : dict[int, float]
+        Suitability (0-1) of each ESA WorldCover class.
     """
 
-    method: str = "entropy"
-    criteria: list[CriterionConfig] = field(default_factory=list)
-    n_zones: int = 5
-    min_zone_area_km2: float = 1.0
+    method: str = "manual"
+    criteria: dict[str, CriterionConfig] = field(default_factory=lambda: {
+        "capacity_factor": CriterionConfig(True, 0.40, "maximize"),
+        "slope": CriterionConfig(True, 0.15, "minimize"),
+        "elevation": CriterionConfig(True, 0.10, "minimize"),
+        "lulc_score": CriterionConfig(True, 0.20, "maximize"),
+        "dist_grid_km": CriterionConfig(True, 0.15, "minimize"),
+    })
+    lulc_scores: dict[int, float] = field(
+        default_factory=lambda: dict(DEFAULT_LULC_SCORES))
 
 
 @dataclass
@@ -94,19 +117,27 @@ class WindConfig:
     Parameters
     ----------
     bounds : tuple[float, float, float, float]
-        Geographic bounds (lat_min, lon_min, lat_max, lon_max).
+        Geographic bounds (south, west, north, east) in degrees.
     turbine : TurbineSpec
-        Turbine specification.
+        Turbine specification. Without a power curve, the default turbine's.
     hub_height_m : float
         Analysis hub height in meters.
     grid_resolution : float
         Grid resolution in degrees.
     data_source : str
-        Wind data source: 'open_meteo', 'nasa_power', 'era5'.
+        Weather source (:data:`windrex.data.sources.SOURCES`).
     year : int
         Analysis year.
     mcda : MCDAConfig
         MCDA configuration.
+    installation : str
+        'onshore' or 'offshore' (water is suitable, trees and towns are not).
+    min_capacity_factor : float
+        A cell below it is not feasible.
+    zone_buffer_km : float
+        Buffer around the sites of a development zone.
+    parallel_workers : int
+        Downloads at the same time; 0: one per processor.
     """
 
     bounds: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
@@ -116,3 +147,12 @@ class WindConfig:
     data_source: str = "open_meteo"
     year: int = 2023
     mcda: MCDAConfig = field(default_factory=MCDAConfig)
+    installation: str = "onshore"
+    min_capacity_factor: float = 0.25
+    zone_buffer_km: float = 5.0
+    parallel_workers: int = 0
+
+    @property
+    def effective_workers(self) -> int:
+        import os
+        return self.parallel_workers if self.parallel_workers > 0 else os.cpu_count() or 4
