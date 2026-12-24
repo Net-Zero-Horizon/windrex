@@ -120,7 +120,7 @@ class WindAnalyzer:
         """Main analysis pipeline."""
         from windrex.analysis.grid import compute_distance_to_grid
         from windrex.analysis.mcda import compute_mcda_scores
-        from windrex.data.lulc import fetch_lulc
+        from windrex.data.lulc import fetch_land_cover
         from windrex.data.terrain import fetch_terrain
 
         cfg, mcda = self.config, self.config.mcda
@@ -150,10 +150,10 @@ class WindAnalyzer:
 
         # Phase 3: LULC
         _emit(52, "Fetching LULC data...")
-        for pt, score in zip(points, fetch_lulc(
-                points, cfg.bounds, scores=mcda.lulc_scores,
+        for pt, score, share in zip(points, *fetch_land_cover(
+                points, cfg.grid_resolution, scores=mcda.lulc_scores,
                 installation=cfg.installation, max_workers=cfg.effective_workers)):
-            pt["lulc_score"] = score
+            pt["lulc_score"], pt["suitable_share"] = score, share
         if self._cancelled:
             return WindAnalysisSummary()
         _emit(65, "LULC processed")
@@ -177,6 +177,9 @@ class WindAnalyzer:
 
         cfs = np.array([pt["capacity_factor"] for pt in points])
         feasible = cfs >= cfg.min_capacity_factor
+        cell_km2 = (cfg.grid_resolution * 111.32) ** 2 * np.cos(
+            np.radians([pt["lat"] for pt in points]))
+        suitable_km2 = cell_km2 * [pt["suitable_share"] for pt in points]
         ranked = scores[feasible] if feasible.any() else scores
         _emit(100, f"Analysis complete: {int(feasible.sum())} feasible cells "
                    f"(CF >= {cfg.min_capacity_factor:.0%})")
@@ -188,7 +191,8 @@ class WindAnalyzer:
             cf_avg=float(cfs.mean()),
             mcda_score_min=float(ranked.min()),
             mcda_score_max=float(ranked.max()),
-            total_capacity_mw=float(feasible.sum() * cfg.turbine.rated_power_mw),
+            total_capacity_mw=float(
+                suitable_km2[feasible].sum() * cfg.effective_capacity_density),
             computed_weights=weights,
             results_gdf=self._results_table(points),
             hourly_data=self._hourly_data or None,

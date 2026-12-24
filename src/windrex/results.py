@@ -26,7 +26,7 @@ class WindAnalysisSummary:
     cf_avg: float = 0.0
     mcda_score_min: float = 0.0    # over the feasible cells
     mcda_score_max: float = 0.0
-    total_capacity_mw: float = 0.0  # one turbine per feasible cell
+    total_capacity_mw: float = 0.0  # suitable area of the feasible cells x capacity density
     computed_weights: dict[str, float] = field(default_factory=dict)
     results_gdf: Any = None        # GeoDataFrame, one row per cell
     hourly_data: Any = None        # dict[(lat, lon)] -> HourlyWindData

@@ -35,12 +35,12 @@ def world(monkeypatch):
             return None
         return np.full(8760, 10.0 * (lat - 17.0)), np.full(8760, 90.0), ["t"] * 8760
 
-    def lulc(pts, bounds, scores, installation, max_workers):
+    def land_cover(pts, resolution, scores, installation, max_workers):
         seen.update(scores=scores, installation=installation)
-        return [0.9] * len(pts)
+        return [0.9] * len(pts), [0.4] * len(pts)
 
     monkeypatch.setattr(windrex.data.sources, "fetch_wind", fetch)
-    monkeypatch.setattr(windrex.data.lulc, "fetch_lulc", lulc)
+    monkeypatch.setattr(windrex.data.lulc, "fetch_land_cover", land_cover)
     monkeypatch.setattr(windrex.data.terrain, "fetch_terrain", lambda pts, *a: (
         [10.0] * len(pts), [2.0 + p["lat"] for p in pts]))
     return seen
@@ -52,8 +52,10 @@ def test_the_summary_has_a_row_per_cell(world):
     assert summary.total_cells == len(table) == 7 == len(summary.hourly_data)
     np.testing.assert_allclose(table.capacity_factor, (table.lat - 17.0) / 2)
     assert (summary.cf_min, summary.cf_max) == (pytest.approx(0.625), pytest.approx(0.875))
-    # Four cells above the minimum, a 5 MW turbine in each
-    assert (summary.feasible_cells, summary.total_capacity_mw) == (4, 20.0)
+    # Four cells above the minimum, 2 MW per km² of water in 40 % of each
+    assert summary.feasible_cells == 4
+    assert summary.total_capacity_mw == pytest.approx(
+        2.0 * 0.4 * 4 * (0.5 * 111.32) ** 2 * np.cos(np.radians(18.75)))
     assert {"elevation", "slope", "lulc_score", "dist_grid_km", "mcda_score"} <= set(table.columns)
     assert (table.geometry.x == table.lon).all() and (table.geometry.y == table.lat).all()
     assert world["hub"] == 110.0 and world["installation"] == "offshore"
@@ -93,10 +95,8 @@ def test_the_zones_come_out_of_the_table(world):
     from windrex.regional.zones import generate_development_zones
 
     table = WindAnalyzer(_config()).run().results_gdf
-    zones = generate_development_zones(table, 0.0, 0.0, 5.0, grid_resolution_deg=0.5,
-                                       turbine_capacity_mw=5.0)
+    zones = generate_development_zones(table, 0.0, 0.0, 5.0, grid_resolution_deg=0.5)
     assert zones.num_sites.sum() == len(table)
-    assert zones.total_capacity_mw.sum() == 5.0 * len(table)
 
 
 def test_copernicus_is_asked_once_for_the_domain(world, monkeypatch):
@@ -111,3 +111,36 @@ def test_copernicus_is_asked_once_for_the_domain(world, monkeypatch):
 def test_an_unknown_source_is_an_error(world):
     with pytest.raises(ValueError, match="source"):
         WindAnalyzer(_config(data_source="merra")).run()
+
+
+def _run(**k):
+    return WindAnalyzer(_config(**k)).run()
+
+
+@pytest.mark.parametrize("installation, density", [("onshore", 3.0), ("offshore", 2.0)])
+def test_the_capacity_is_the_suitable_area_by_the_density(world, installation, density):
+    """A zone used to have one turbine per cell, some 3 MW in 700 km²."""
+    pytest.importorskip("sklearn")
+    from windrex.regional.zones import generate_development_zones
+
+    summary = _run(installation=installation, min_capacity_factor=0.0)
+    table = summary.results_gdf
+    cell = (0.5 * 111.32) ** 2 * np.cos(np.radians(table.lat))
+    assert summary.total_capacity_mw == pytest.approx(density * 0.4 * cell.sum())
+
+    def zones(table, **k):
+        return generate_development_zones(table, 0.0, 0.0, 5.0, grid_resolution_deg=0.5,
+                                          installation_type=installation, **k)
+
+    made = zones(table)
+    np.testing.assert_allclose(made.suitable_km2, 0.4 * made.area_km2)
+    np.testing.assert_allclose(made.total_capacity_mw, density * made.suitable_km2)
+    np.testing.assert_allclose(zones(table, capacity_density=7.0).total_capacity_mw,
+                               7.0 * made.suitable_km2)
+
+    # A cell without suitable land is no site, and a zone does not reach it
+    north = table.lat == table.lat.max()
+    south = zones(table.assign(suitable_share=np.where(north, 0.0, 1.0)))
+    assert south.num_sites.sum() == (~north).sum()
+    assert south.total_bounds[3] < 18.51
+    assert zones(table.assign(suitable_share=0.0)).empty

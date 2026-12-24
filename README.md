@@ -17,7 +17,7 @@ management, MCDA-based site suitability analysis, and capacity factor computatio
 - **Turbine Database**: atlite YAML + OEDB REST API
 - **MCDA**: Multi-criteria site suitability (entropy, PCA, manual weights)
 - **Economics**: LCOE, NPV, IRR, sensitivity analysis
-- **Regional Analysis**: Grid-based resource assessment with development zones, inside a polygon if given
+- **Regional Analysis**: Grid-based resource assessment inside a polygon if given, with development zones and their capacity: suitable land (ESA WorldCover) x MW/km²
 
 ## Installation
 
