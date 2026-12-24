@@ -12,17 +12,30 @@ Modules:
 - windrex.regional: Regional analyzer and zone generation
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __author__ = "WindreX Development Team"
 
-from .core.weibull import fit_weibull, weibull_pdf, weibull_mean_power_density
-from .core.wind_rose import compute_wind_rose, WindRoseData
+from .config import (
+    DEFAULT_LULC_SCORES,
+    CriterionConfig,
+    MCDAConfig,
+    TurbineSpec,
+    WindConfig,
+)
 from .core.shear import compute_wind_shear, extrapolate_speed
 from .core.temporal import compute_diurnal_pattern, compute_seasonal_pattern
-from .core.wake import jensen_wake_deficit, compute_array_efficiency, compute_spacing_curve
+from .core.wake import compute_array_efficiency, compute_spacing_curve, jensen_wake_deficit
+from .core.weibull import fit_weibull, weibull_mean_power_density, weibull_pdf
+from .core.wind_rose import WindRoseData, compute_wind_rose
 
 __all__ = [
     "__version__",
+    # Config
+    "CriterionConfig",
+    "DEFAULT_LULC_SCORES",
+    "MCDAConfig",
+    "TurbineSpec",
+    "WindConfig",
     # Weibull
     "fit_weibull",
     "weibull_pdf",
@@ -51,7 +64,16 @@ def __getattr__(name):
     if name == "WindAnalyzer":
         from .regional.analyzer import WindAnalyzer
         return WindAnalyzer
-    if name == "compute_wind_financials":
-        from .economics.financial import compute_wind_financials
-        return compute_wind_financials
+    if name == "fetch_wind":
+        from .data.sources import fetch_wind
+        return fetch_wind
+    if name in ("compute_wind_financials", "WindFinancialInputs", "WindFinancialResults"):
+        from .economics import financial
+        return getattr(financial, name)
+    if name == "compute_lcoe_sensitivity":
+        from .economics.sensitivity import compute_lcoe_sensitivity
+        return compute_lcoe_sensitivity
+    if name == "load_turbine_database":
+        from .data.turbine_db import load_turbine_database
+        return load_turbine_database
     raise AttributeError(f"module '{__name__}' has no attribute '{name}'")

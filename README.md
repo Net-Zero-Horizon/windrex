@@ -17,7 +17,7 @@ management, MCDA-based site suitability analysis, and capacity factor computatio
 - **Turbine Database**: atlite YAML + OEDB REST API
 - **MCDA**: Multi-criteria site suitability (entropy, PCA, manual weights)
 - **Economics**: LCOE, NPV, IRR, sensitivity analysis
-- **Regional Analysis**: Grid-based resource assessment with development zones
+- **Regional Analysis**: Grid-based resource assessment with development zones, inside a polygon if given
 
 ## Installation
 
@@ -25,9 +25,10 @@ management, MCDA-based site suitability analysis, and capacity factor computatio
 pip install windrex
 ```
 
-With ERA5 support:
+With optional dependencies:
 ```bash
-pip install windrex[era5]
+pip install windrex[regional]  # Results table and development zones
+pip install windrex[era5]      # Turbine database, ERA5 from Copernicus (atlite)
 ```
 
 ## Quick Start
@@ -45,6 +46,29 @@ print(f"Weibull k={k:.2f}, A={A:.2f}")
 directions = np.random.uniform(0, 360, len(speeds))
 rose = compute_wind_rose(speeds, directions)
 ```
+
+Hourly profile of a turbine:
+
+```python
+from windrex import compute_wind_hourly_cf
+
+cf = compute_wind_hourly_cf(18.0, -76.8, 2022, "era5", hub_height=100)
+```
+
+## Weather sources
+
+| `data_source` | Data | Account |
+|---|---|---|
+| `open_meteo` | Open-Meteo's best match: ERA5 up to 2016, ECMWF IFS (9 km) from 2017 | no |
+| `era5` | ERA5 (0.25°), served by Open-Meteo | no |
+| `nasa_power` | NASA POWER (MERRA-2) | no |
+| `era5_atlite` | ERA5 from the Copernicus Climate Data Store, through atlite | yes |
+
+Use `era5` for several years that cross 2016 and 2017: with `open_meteo` the
+weather model changes between them. `era5_atlite` makes one request for the box
+that holds all the places (`windrex.data.era5.download_era5`) and keeps the file
+in `~/.cache/windrex/era5` (`WINDREX_ERA5_DIR` changes it). Open-Meteo's free API is
+for non-commercial use, with limits per minute, hour and day.
 
 ## License
 

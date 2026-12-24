@@ -10,6 +10,8 @@ import logging
 
 import numpy as np
 
+from windrex.core.shear import hourly_shear, speed_at_height
+
 logger = logging.getLogger(__name__)
 
 
@@ -19,7 +21,8 @@ def fetch_open_meteo_wind(
     year: int,
     hub_height: int = 80,
     return_direction: bool = False,
-) -> "np.ndarray | tuple | None":
+    model: str | None = None,
+) -> np.ndarray | tuple | None:
     """Fetch hourly wind speed at hub height from Open-Meteo.
 
     Parameters
@@ -33,6 +36,9 @@ def fetch_open_meteo_wind(
     return_direction : bool
         If True, returns (ws_hub, wd_100m, timestamps) tuple.
         If False, returns ws_hub array or None.
+    model : str or None
+        Weather model: ``"era5"`` for ERA5 alone. None: Open-Meteo's best
+        match, which is ERA5 up to 2016 and ECMWF IFS (9 km) from 2017.
 
     Returns
     -------
@@ -55,6 +61,8 @@ def fetch_open_meteo_wind(
         "wind_speed_unit": "ms",
         "timezone": "UTC",
     }
+    if model:
+        params["models"] = model
 
     try:
         resp = requests.get(url, params=params, timeout=60)
@@ -68,13 +76,11 @@ def fetch_open_meteo_wind(
         if len(ws100) == 0:
             return None
 
-        if hub_height == 100 or len(ws10) == 0:
+        if len(ws10) == 0:
             ws_hub = ws100
         else:
-            ws10_safe = np.maximum(ws10, 0.01)
-            alpha = np.log(np.maximum(ws100, 0.01) / ws10_safe) / np.log(100.0 / 10.0)
-            alpha = np.clip(alpha, 0.05, 0.50)
-            ws_hub = ws100 * (hub_height / 100.0) ** alpha
+            ws_hub = speed_at_height(
+                ws100, hourly_shear(ws10, ws100, 10.0, 100.0), 100.0, hub_height)
 
         if not return_direction:
             return ws_hub

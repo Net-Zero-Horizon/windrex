@@ -51,6 +51,23 @@ def compute_wind_shear(
     return float(np.clip(alpha, 0.0, 0.6))
 
 
+def hourly_shear(speeds_low, speeds_high, h_low: float, h_high: float) -> np.ndarray:
+    """Power-law wind shear exponent of each hour, from the speeds at two
+    heights."""
+    low = np.maximum(np.asarray(speeds_low, dtype=float), 0.01)
+    high = np.maximum(np.asarray(speeds_high, dtype=float), 0.01)
+    return np.log(high / low) / np.log(h_high / h_low)
+
+
+def speed_at_height(speeds_ref, shear, h_ref: float, h_target: float) -> np.ndarray:
+    """Hourly wind speeds taken from the height *h_ref* to *h_target* with the
+    exponent of each hour, held between 0.05 and 0.50."""
+    speeds_ref = np.asarray(speeds_ref, dtype=float)
+    if h_target == h_ref:
+        return speeds_ref
+    return speeds_ref * (h_target / h_ref) ** np.clip(shear, 0.05, 0.50)
+
+
 def extrapolate_speed(
     speed_ref: float,
     h_ref: float,

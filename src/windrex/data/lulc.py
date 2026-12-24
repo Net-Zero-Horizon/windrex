@@ -11,29 +11,9 @@ import math
 import tempfile
 from pathlib import Path
 
+from windrex.config import DEFAULT_LULC_SCORES, OFFSHORE_LULC_OVERRIDES
+
 logger = logging.getLogger(__name__)
-
-# ESA WorldCover 2021 class codes → default suitability scores
-DEFAULT_LULC_SCORES: dict[int, float] = {
-    10: 0.1,   # Tree cover
-    20: 0.5,   # Shrubland
-    30: 0.9,   # Grassland
-    40: 0.7,   # Cropland
-    50: 0.0,   # Built-up
-    60: 0.8,   # Bare / sparse vegetation
-    70: 0.0,   # Snow and ice
-    80: 0.0,   # Permanent water bodies
-    90: 0.2,   # Herbaceous wetland
-    95: 0.0,   # Mangroves
-    100: 0.1,  # Moss and lichen
-}
-
-# Offshore overrides
-OFFSHORE_LULC_OVERRIDES: dict[int, float] = {
-    80: 1.0,   # Water → suitable for offshore
-    10: 0.0,
-    50: 0.0,
-}
 
 
 def fetch_lulc(

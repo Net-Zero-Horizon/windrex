@@ -7,7 +7,6 @@ using turbine power curves and hub-height wind speed extrapolation.
 from __future__ import annotations
 
 import logging
-from typing import Optional
 
 import numpy as np
 
@@ -35,11 +34,11 @@ def compute_wind_hourly_cf(
     lon: float,
     year: int,
     data_source: str = "open_meteo",
-    wind_speeds: Optional[list[float]] = None,
-    power_curve: Optional[list[float]] = None,
+    wind_speeds: list[float] | None = None,
+    power_curve: list[float] | None = None,
     rated_power_mw: float = _DEFAULT_RATED_MW,
     hub_height: int = 80,
-    turbine_key: Optional[str] = None,
+    turbine_key: str | None = None,
 ) -> np.ndarray:
     """Compute hourly wind capacity factor for a single location.
 
@@ -50,7 +49,8 @@ def compute_wind_hourly_cf(
     year : int
         Calendar year for weather data.
     data_source : str
-        One of 'open_meteo', 'nasa_power', 'era5'.
+        One of 'open_meteo', 'era5', 'nasa_power', 'era5_atlite'
+        (:mod:`windrex.data.sources`). Any other name is a ``ValueError``.
     wind_speeds : list[float] or None
         Power curve wind speeds (m/s).
     power_curve : list[float] or None
@@ -67,25 +67,16 @@ def compute_wind_hourly_cf(
     np.ndarray
         Hourly capacity factors, shape (8760,), values in [0, 1].
     """
+    from windrex.data.sources import fetch_wind
+
     pc_ws, pc_mw, rated = _resolve_power_curve(
         wind_speeds, power_curve, rated_power_mw, turbine_key,
     )
-
-    if data_source == "era5":
-        from windrex.data.era5 import compute_era5_wind_cf
-        return compute_era5_wind_cf(lat, lon, year, turbine_key, hub_height)
-
-    if data_source == "nasa_power":
-        from windrex.data.nasa_power import fetch_nasa_power_wind
-        ws_hourly = fetch_nasa_power_wind(lat, lon, year, hub_height)
-    else:
-        from windrex.data.open_meteo import fetch_open_meteo_wind
-        ws_hourly = fetch_open_meteo_wind(lat, lon, year, hub_height)
-
+    ws_hourly = fetch_wind(lat, lon, year, hub_height, data_source)
     if ws_hourly is None:
         logger.warning(
-            "Failed to fetch wind data for (%.4f, %.4f) year %d, returning zeros.",
-            lat, lon, year,
+            "Failed to fetch %s wind data for (%.4f, %.4f) year %d, returning zeros.",
+            data_source, lat, lon, year,
         )
         return np.zeros(_HOURS_PER_YEAR)
 
@@ -100,7 +91,7 @@ def _wind_speed_to_hourly_cf(
     rated_mw: float,
 ) -> np.ndarray:
     """Convert hourly wind speeds to capacity factors using power curve."""
-    if not pc_wind_speeds or not pc_power_mw or rated_mw <= 0:
+    if len(pc_wind_speeds) == 0 or len(pc_power_mw) == 0 or rated_mw <= 0:
         return np.zeros(len(ws_hourly))
 
     ws = np.asarray(ws_hourly, dtype=float)
@@ -110,13 +101,14 @@ def _wind_speed_to_hourly_cf(
 
 
 def _resolve_power_curve(
-    wind_speeds: Optional[list[float]],
-    power_curve: Optional[list[float]],
+    wind_speeds: list[float] | None,
+    power_curve: list[float] | None,
     rated_power_mw: float,
-    turbine_key: Optional[str],
+    turbine_key: str | None,
 ) -> tuple[list[float], list[float], float]:
     """Resolve power curve from explicit values or turbine database."""
-    if wind_speeds and power_curve:
+    if wind_speeds is not None and power_curve is not None and len(wind_speeds) > 0 \
+            and len(power_curve) > 0:
         return wind_speeds, power_curve, rated_power_mw
 
     if turbine_key:
